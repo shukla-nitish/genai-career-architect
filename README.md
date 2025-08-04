@@ -1,1 +1,1 @@
-"# genai-career-architect" 
+# genai-career-architect
