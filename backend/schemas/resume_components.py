@@ -66,8 +66,7 @@ class ContactInfo(BaseModel):
 
 class ResumeSchema(BaseModel):
     """
-    A modular Pydantic schema for a professional resume, updated with
-    structured periods, flexible skills, and wrapper objects.
+    A modular Pydantic schema for Early Career Resume.
     """
     metadata: Metadata
 
