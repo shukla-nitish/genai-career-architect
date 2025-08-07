@@ -24,6 +24,8 @@ except Exception as e:
 
 db = client.aicareer  # We'll name our database 'aicareer'
 user_collection = db.get_collection("users") # Collection for user profiles
+profile_collection = db.get_collection("profiles") # For storing ResumeSchema documents
+chat_collection = db.get_collection("chat_sessions") # For storing conversations
 
 
 # --- FAISS Vector Store Initialization ---

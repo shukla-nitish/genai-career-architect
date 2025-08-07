@@ -1,4 +1,5 @@
-.vscode/
 .venv
 backend/__pycache__
+backend/agents/__pycache__
+backend/schemas/__pycache__
 backend/.env
