@@ -3,18 +3,16 @@ from datetime import timedelta
 from typing import Annotated, Optional
 
 from agents.agents import app as agent_app # Import the compiled LangGraph app
+from agents.agents import jd_summary_agent
 from auth import (ACCESS_TOKEN_EXPIRE_MINUTES, create_access_token,
                   decode_access_token, get_password_hash, verify_password)
-from database import chat_collection, profile_collection, user_collection
+from database import chat_collection, profile_collection, user_collection, jd_collection
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from bson import ObjectId
 from schemas.schemas import ChatMessage, ChatSession, ContactInfo, ProfileSchema, UserBase, UserCreate, UserInDB, User
 from langchain_core.messages import HumanMessage, AIMessage
-
-# --- FastAPI App Initialization ---
-app = FastAPI(title="AI Career Architect API")
 
 #--- User & Security Functions ---
 
@@ -41,6 +39,16 @@ async def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]):
 
     return User(**user)
 
+# Build Agents and Chains
+jd_agent = jd_summary_agent()
+
+from routes.jd_parser import jd_router
+
+# --- FastAPI App Initialization ---
+app = FastAPI(title="AI Career Architect API")
+
+app.include_router(jd_router)
+
 # --- API Endpoints ---
 
 @app.post("/signup", response_model=User)
@@ -58,7 +66,10 @@ def signup_user(user_in: UserCreate):
     # 2. Create the corresponding master profile document
     contact_info = ContactInfo(name=user_in.full_name, email=user_in.email)
     profile_doc = ProfileSchema(user_id=user_id, contact_information=contact_info)
-    profile_collection.insert_one(profile_doc.model_dump(by_alias=True))
+    data = profile_doc.model_dump(by_alias=True)
+    data["_id"] = ObjectId(data["_id"])
+    data["user_id"] = ObjectId(data["user_id"])
+    profile_collection.insert_one(data)
     
     created_user = User(**user_doc.model_dump())
     return created_user

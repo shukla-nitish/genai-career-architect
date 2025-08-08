@@ -26,7 +26,7 @@ db = client.aicareer  # We'll name our database 'aicareer'
 user_collection = db.get_collection("users") # Collection for user profiles
 profile_collection = db.get_collection("profiles") # For storing ResumeSchema documents
 chat_collection = db.get_collection("chat_sessions") # For storing conversations
-
+jd_collection = db.get_collection("job_descriptions") # For storing JD and their respective summaries
 
 # --- FAISS Vector Store Initialization ---
 # For simplicity, we'll manage FAISS in memory and save it to a file.

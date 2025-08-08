@@ -7,6 +7,8 @@ from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import ToolNode
 from agents.tools import all_tools
 
+from schemas.response_schemas import JDParserOut
+
 # --- Agent State ---
 # This is the "memory" of our agent. It holds the conversation history and user ID.
 
@@ -17,7 +19,7 @@ class AgentState(TypedDict):
 
 # --- LLM Initialization ---
 llm = ChatOpenAI(
-    model="openrouter/horizon-beta", # Or any other model you prefer from OpenRouter
+    model="mistralai/mistral-small-3.2-24b-instruct:free", # Or any other model you prefer from OpenRouter
     openai_api_key=os.getenv("OPENAI_API_KEY"),
     openai_api_base="https://openrouter.ai/api/v1",
     temperature=0,
@@ -26,6 +28,12 @@ llm = ChatOpenAI(
 
 # Bind our tools (functions) to the LLM, so it knows what it can call.
 llm_with_tools = llm.bind_tools(all_tools)
+
+def jd_summary_agent():
+    
+    agent = llm.with_structured_output(JDParserOut)
+    
+    return agent
 
 # --- Agent Nodes ---
 

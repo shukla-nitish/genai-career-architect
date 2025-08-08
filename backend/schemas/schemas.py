@@ -55,13 +55,16 @@ class Metadata(BaseModel):
     target_role: Optional[str] = None
     language: str = "en-US"
 
+'''
+This does not work.
 class Summary(BaseModel):
     """Wrapper for the professional summary text."""
-    text: str
+    text: str = ''
 
 class Achievements(BaseModel):
     """Wrapper for the list of achievements."""
     items: List[str] = []
+'''
 
 class EducationItem(BaseModel):
     institution: str = Field(..., description="Name of the educational institution.")
@@ -85,18 +88,18 @@ class ProjectItem(BaseModel):
 
 class ContactInfo(BaseModel):
     name: str = Field(..., description="The full name of the individual.")
-    phone: str = Field(..., description="The phone number.")
+    phone: Optional[str] = Field(None, description="The phone number.")
     email: EmailStr = Field(..., description="The email address.")
     linkedin: Optional[HttpUrl] = Field(None, description="The LinkedIn profile URL.")
     github: Optional[HttpUrl] = Field(None, description="The GitHub profile URL.")
 
 class UserInfoBase(BaseModel):
     contact_information: ContactInfo
-    summary: Summary
+    summary: str = ""
     education: List[EducationItem] = []
     experience: List[ExperienceItem] = []
     projects: List[ProjectItem] = []
-    achievements: Achievements
+    achievements: List[str] = []
     technical_skills: Dict[str, List[str]] = {}
 
 class ProfileSchema(UserInfoBase):
@@ -155,6 +158,7 @@ class ChatSession(BaseModel):
     user_id: PyObjectId
     created_at: datetime = Field(default_factory=datetime.utcnow)
     messages: List[ChatMessage] = []
+    jd_id: Optional[PyObjectId] = Field(None)
 
     class Config:
         populate_by_name = True
