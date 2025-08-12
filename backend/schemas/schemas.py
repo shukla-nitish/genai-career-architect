@@ -158,6 +158,7 @@ class ChatSession(BaseModel):
     user_id: PyObjectId
     created_at: datetime = Field(default_factory=datetime.utcnow)
     messages: List[ChatMessage] = []
+    name: Optional[str] = ""
     jd_id: Optional[PyObjectId] = Field(None)
 
     class Config:

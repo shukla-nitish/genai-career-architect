@@ -43,4 +43,6 @@ def add_project(user_id: str, project: ProjectItem) -> str:
     return f"Successfully added new project: {project.title}."
 
 # Combine all tools into a list for the agent
-all_tools = [add_work_experience, add_education, add_project]
+profile_tools = [add_work_experience, add_education, add_project]
+
+resume_tools = []

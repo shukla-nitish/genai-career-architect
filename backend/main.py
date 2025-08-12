@@ -2,8 +2,8 @@ import os
 from datetime import timedelta
 from typing import Annotated, Optional
 
-from agents.agents import app as agent_app # Import the compiled LangGraph app
-from agents.agents import jd_summary_agent
+#from agents.agents import app as agent_app # Import the compiled LangGraph app
+from agents.agents import jd_summary_agent, thinking_agent
 from auth import (ACCESS_TOKEN_EXPIRE_MINUTES, create_access_token,
                   decode_access_token, get_password_hash, verify_password)
 from database import chat_collection, profile_collection, user_collection, jd_collection
@@ -41,13 +41,18 @@ async def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]):
 
 # Build Agents and Chains
 jd_agent = jd_summary_agent()
+agent_app = thinking_agent()
 
+# Import all routes
 from routes.jd_parser import jd_router
+from routes.chats import chat_router
 
 # --- FastAPI App Initialization ---
 app = FastAPI(title="AI Career Architect API")
 
+# Register routes
 app.include_router(jd_router)
+app.include_router(chat_router)
 
 # --- API Endpoints ---
 
