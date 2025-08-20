@@ -8,6 +8,7 @@ from schemas.schemas import ChatSession, User
 
 from utils import extract_text_from_docx, extract_text_from_pdf, extract_text_from_txt
 from db_utils import insert_jd
+from db_utils import insert_chat
 
 from main import get_current_user
 from main import jd_agent
@@ -18,8 +19,8 @@ jd_router = APIRouter(prefix="/jd", tags=["Job Description Parser"])
 
 @jd_router.post("/upload")
 async def upload_file(file: Union[UploadFile, str] = File(...),
-                      chat_id: str = Form(...),
                       current_user: User = Depends(get_current_user)):
+    user_id = ObjectId(current_user.id)
     filename = file.filename.lower()
 
     try:
@@ -38,6 +39,10 @@ async def upload_file(file: Union[UploadFile, str] = File(...),
     prompt_template = f"{fetch_jd_summary_prompt}\n\nJD:\n\"\"\"{text}\"\"\""
     result = jd_agent.invoke(prompt_template)
     result = result.model_dump()
+    
+    # Create a new chat
+    conversation = ChatSession(user_id=user_id, messages=[])
+    chat_id = insert_chat(conversation)
     
     # Upload the extracted info to the db, and add jd id to the chat
     result["user_id"] = current_user.id

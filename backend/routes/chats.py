@@ -3,18 +3,22 @@ from pydantic import BaseModel
 from bson import ObjectId
 
 from schemas.schemas import ChatMessage, ChatSession, User
-from langchain_core.messages import HumanMessage
 
 from main import get_current_user
+from main import orchestrator
 
-from db_utils import fetch_all_chats, fetch_conversation, insert_chat, push_messages, rename_chat
-from db_utils import fetch_jd
+from db_utils import fetch_all_chats, insert_chat, push_messages, rename_chat
 
 chat_router = APIRouter(prefix="/chats", tags=["Chat Session Manager"])
 
 class GenericRequest(BaseModel):
     id: str
-    some_string: str
+    message: str
+
+class AgentRequest(BaseModel):
+    id: str
+    message: str
+    agent_type: str
 
 @chat_router.get("/")
 async def fetch_chats(current_user: User = Depends(get_current_user)):
@@ -22,32 +26,24 @@ async def fetch_chats(current_user: User = Depends(get_current_user)):
     all_chats = fetch_all_chats(user_id)
     return all_chats
 
+@chat_router.get("/create")
+async def create_chat(current_user: User = Depends(get_current_user)):
+    user_id = ObjectId(current_user.id)
+    conversation = ChatSession(user_id=user_id, messages=[])
+    chat_id = insert_chat(conversation) # Insert into the db
+    return {"session_id": str(chat_id)}
+
 @chat_router.post("/message")
-async def create_or_respond(request: GenericRequest,
+async def respond_to_message(request: AgentRequest,
                             current_user: User = Depends(get_current_user)):
     chat_id = request.id
-    message = request.some_string
+    message = request.message
+    agent_type = request.agent_type
     user_id = ObjectId(current_user.id)
-    valid = ObjectId.is_valid(chat_id)
-    found, jd_available = False, False
-    if valid:
-        # Try to fetch the chat
-        chat_id = ObjectId(chat_id)
-        found, conversation, jd_available, jd_id = fetch_conversation(user_id=user_id, chat_id=chat_id)
-    # If not found, then create a new session
-    if not found: 
-        conversation = ChatSession(user_id=user_id, messages=[])
-        chat_id = insert_chat(conversation) # Insert into the db
-        conversation = conversation.messages
-    # If JD is available, then fetch its summary, key responsibilities, skills
-    if jd_available:
-        jd = fetch_jd(user_id, jd_id)
-        summary, key_resp, skills = jd["summary"], jd["key_responsibilities"], jd["required_skills"]
-    # Add User message to the conversation
-    conversation.append(HumanMessage(content=message))
+    chat_id = ObjectId(chat_id)
     # Call the agent and get response
-    # ##################################################################################
-    agent_response = "Some Response" # Some agent, take the JD content as system prompt, somehow
+    response = orchestrator({"user_id": user_id, "chat_id": chat_id, "message": message, "agent_type": agent_type})
+    agent_response = str(response) # Some agent, take the JD content as system prompt, somehow
     # Push these messages to the db
     user_msg = ChatMessage(role="user", content=message)
     agent_response = ChatMessage(role="ai", content=agent_response)
@@ -59,7 +55,7 @@ async def create_or_respond(request: GenericRequest,
 async def rename_conversation(request: GenericRequest,
                             current_user: User = Depends(get_current_user)):
     chat_id = request.id
-    new_name = request.some_string
+    new_name = request.message
     user_id = ObjectId(current_user.id)
     valid = ObjectId.is_valid(chat_id)
     if not valid:

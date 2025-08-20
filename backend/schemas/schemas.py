@@ -43,7 +43,7 @@ class Period(BaseModel):
 
     @model_validator(mode="after")
     def check_dates(cls, values):
-        start_date, end_date = values.get('start_date'), values.get('end_date')
+        start_date, end_date = values.start_date, values.end_date
         if end_date and start_date and end_date < start_date:
             raise ValueError("end_date cannot be before start_date")
         return values

@@ -5,9 +5,9 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import ToolNode
-from agents.tools import profile_tools, resume_tools
+from agents.tools import profile_tools
 
-from schemas.response_schemas import JDParserOut
+from agents.response_schemas import JDParserOut, ResumeAgentSchema
 
 # --- Agent State ---
 # This is the "memory" of our agent. It holds the conversation history and user ID.
@@ -16,6 +16,8 @@ class AgentState(TypedDict):
     messages: List[BaseMessage]
     user_id: str
 
+class BasicState(TypedDict):
+    messages: List[BaseMessage]
 
 # --- LLM Initialization ---
 llm = ChatOpenAI(
@@ -32,8 +34,23 @@ def jd_summary_agent():
     
     return agent
 
-def qna_agent():
-    llm_with_tools = llm.bind_tools(resume_tools)
+def resume_generator_agent():
+    # Basic agent that responds with specified schema
+    structured_llm = llm.with_structured_output(ResumeAgentSchema)
+    
+    def call_model(state: BasicState):
+        messages = state["messages"]
+        response = structured_llm.invoke(messages)
+        return {"messages": [response]}
+    
+    workflow = StateGraph(BasicState)
+    workflow.add_node("call_model", call_model)
+
+    workflow.set_entry_point("call_model")
+    
+    agent = workflow.compile()
+    
+    return agent
 
 def thinking_agent():
     

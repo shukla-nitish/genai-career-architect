@@ -3,16 +3,23 @@ from datetime import timedelta
 from typing import Annotated, Optional
 
 #from agents.agents import app as agent_app # Import the compiled LangGraph app
-from agents.agents import jd_summary_agent, thinking_agent
+
 from auth import (ACCESS_TOKEN_EXPIRE_MINUTES, create_access_token,
                   decode_access_token, get_password_hash, verify_password)
 from database import chat_collection, profile_collection, user_collection, jd_collection
+from database import EMBEDDING_DIM
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from bson import ObjectId
 from schemas.schemas import ChatMessage, ChatSession, ContactInfo, ProfileSchema, UserBase, UserCreate, UserInDB, User
 from langchain_core.messages import HumanMessage, AIMessage
+
+from qdrant_client import QdrantClient
+from qdrant_client.models import VectorParams, Distance
+from qdrant_client.http import models
+from google import genai
+from google.genai import types
 
 #--- User & Security Functions ---
 
@@ -39,13 +46,75 @@ async def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]):
 
     return User(**user)
 
+collection_name = "master_profile"
+qdrant_client = QdrantClient(
+    url="https://d6868f4a-47ac-468a-b306-677b8b64ee7f.europe-west3-0.gcp.cloud.qdrant.io:6333", 
+    api_key=os.getenv("QDRANT_API_KEY"),
+)
+if not qdrant_client.collection_exists(collection_name):
+   qdrant_client.create_collection(
+      collection_name=collection_name,
+      vectors_config=VectorParams(size=EMBEDDING_DIM, distance=Distance.COSINE),
+   )
+   qdrant_client.create_payload_index(
+        collection_name=collection_name,
+        field_name="user_id",
+        field_schema=models.PayloadSchemaType.KEYWORD,  # user_id is string-like
+    )
+   qdrant_client.create_payload_index(
+        collection_name=collection_name,
+        field_name="file_type",
+        field_schema=models.PayloadSchemaType.KEYWORD,
+    )
+
+qdrant_embedding_model = genai.Client(api_key=os.getenv("EMBEDDING_KEY"),)
+
+def embed_text(text):
+    response = qdrant_embedding_model.models.embed_content(
+        model="gemini-embedding-001",
+        contents=text,
+        config=types.EmbedContentConfig(output_dimensionality=EMBEDDING_DIM)
+    )
+    return response.embeddings[0].values
+
 # Build Agents and Chains
+from agents.agents import jd_summary_agent, thinking_agent
 jd_agent = jd_summary_agent()
 agent_app = thinking_agent()
+
+# Initialize orchestrator after everything is initialized to avoid circular imports
+# Needs to be imported before routes, because chat route makes use of this
+from agents.orchestrator import make_orchestrator
+orchestrator = make_orchestrator()
+print("Built Orchestrator")
 
 # Import all routes
 from routes.jd_parser import jd_router
 from routes.chats import chat_router
+
+"""
+# QDRANT TEST, DO NOT USE
+from agents.vector_db import embed_project, embed_work_experience
+from schemas.schemas import ProjectItem, ExperienceItem, Period
+
+project1 = ProjectItem(title="Predicting Hard Drive Failures - Data Analytics", 
+                       technologies=["Testing"],
+                       period=Period(start_date="2024-04-01", end_date="2024-04-30"),
+                       description=["Developed a predictive model for hard drive failure leveraging ML techniques and SMART attribute data in the Walmart Hackathon, collaborating closely with team members to identify key features and optimize model performance.",
+                                    "Enhanced model accuracy by engineering features, improving reliability in identifying drive failures.",
+                                    "Collaborated closely on algorithm selection, presenting project findings and the model at the Walmart Hackathon"])
+
+experience1 = ExperienceItem(title="Research Intern",
+                             company="Samsung Research Institute",
+                             location="Delhi",
+                             period=Period(start_date="2025-05-12",end_date="2025-07-25"),
+                             responsibilities=["Built a PoC distilling a vision encoder from VLM (BLIP) with ResNet-50 for open-vocabulary classification on COCO.",
+                                               "Designed a custom loss merging Affinity Mimicking Loss and MSE with trainable weights for better embedding alignment.",
+                                               "Used a two-stage distillation framework—projection alignment then backbone distillation, adapted from an IISc paper."])
+
+embed_project("6895c8867feaa6dc3d6a76a8", project1.model_dump())
+embed_work_experience("6895c8867feaa6dc3d6a76a8", experience1.model_dump())
+"""
 
 # --- FastAPI App Initialization ---
 app = FastAPI(title="AI Career Architect API")
@@ -128,11 +197,11 @@ async def conversational_profile_intake(
     """
     Handles the conversational interaction for profile management.
     """
-    user_id = current_user.id
+    user_id = str(current_user.id)
     new_chat = False
     # 1. Load or create the chat session
     if request.session_id and ObjectId.is_valid(request.session_id):
-        session_id_obj = ObjectId(request.session_id)
+        session_id_obj = str(request.session_id)
         session_data = chat_collection.find_one({"_id": session_id_obj, "user_id": user_id})
         chat_session = ChatSession(**session_data) if session_data else None
     else:

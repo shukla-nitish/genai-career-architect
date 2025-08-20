@@ -3,6 +3,8 @@ from bson import ObjectId
 from database import profile_collection
 from schemas.schemas import EducationItem, ExperienceItem, ProjectItem
 
+from agents.vector_db import embed_project, embed_work_experience
+
 # Note: We are creating a separate tool for each section of the resume.
 # This makes the LLM's job easier, as it only needs to focus on one schema at a time.
 
@@ -16,6 +18,8 @@ def add_work_experience(user_id: str, experience: ExperienceItem) -> str:
         {"user_id": ObjectId(user_id)},
         {"$push": {"experience": experience.model_dump()}}
     )
+    # Add to vector DB
+    embed_work_experience(user_id, experience.model_dump())
     return f"Successfully added new experience: {experience.title} at {experience.company}."
 
 @tool
@@ -40,9 +44,9 @@ def add_project(user_id: str, project: ProjectItem) -> str:
         {"user_id": ObjectId(user_id)},
         {"$push": {"projects": project.model_dump()}}
     )
+    # Add to vector DB
+    embed_project(user_id, project.model_dump())
     return f"Successfully added new project: {project.title}."
 
 # Combine all tools into a list for the agent
 profile_tools = [add_work_experience, add_education, add_project]
-
-resume_tools = []
