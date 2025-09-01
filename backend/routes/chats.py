@@ -42,14 +42,14 @@ async def respond_to_message(request: AgentRequest,
     user_id = ObjectId(current_user.id)
     chat_id = ObjectId(chat_id)
     # Call the agent and get response
-    response = orchestrator({"user_id": user_id, "chat_id": chat_id, "message": message, "agent_type": agent_type})
-    agent_response = str(response) # Some agent, take the JD content as system prompt, somehow
+    ai_response, response = orchestrator({"user_id": user_id, "chat_id": chat_id, "message": message, "agent_type": agent_type})
+    agent_response = str(ai_response) # Some agent, take the JD content as system prompt, somehow
     # Push these messages to the db
     user_msg = ChatMessage(role="user", content=message)
     agent_response = ChatMessage(role="ai", content=agent_response)
     push_messages(user_id, chat_id, [user_msg.model_dump(), agent_response.model_dump()])
     # Return the AI's response
-    return {"response": agent_response.content, "session_id": str(chat_id)}
+    return {"response": response, "session_id": str(chat_id)}
 
 @chat_router.post("/rename")
 async def rename_conversation(request: GenericRequest,

@@ -4,7 +4,7 @@ from datetime import datetime
 from bson import ObjectId
 
 from agents.agents import resume_generator_agent
-from agents.prompts import resume_generator_prompt
+from agents.prompts import resume_decider_prompt
 from agents.response_schemas import JDParserOut
 from agents.vector_db import top_k_search
 from db_utils import fetch_conversation, fetch_jd, fetch_profile
@@ -41,7 +41,7 @@ def fetch_resume_elements(user_id, chat_id):
     user_profile = {"education": education, "achievments": achievments, "technical_skills": technical_skills, 
                     "projects": top_k_search(user_id, query, file_type="project", top_k=top_k), 
                     "work_experience": top_k_search(user_id, query, file_type="work_experience", top_k=top_k)} # These will be fetched from Qdrant
-    system_prompt = f"{resume_generator_prompt}\n\nJD:\n\"\"\"{str(jd)}\"\"\"\n\nUser Profile:\n\"\"\"{str(user_profile)}\"\"\""
+    system_prompt = f"{resume_decider_prompt}\n\nJD:\n\"\"\"{str(jd)}\"\"\"\n\nUser Profile:\n\"\"\"{str(user_profile)}\"\"\""
     messages.append(SystemMessage(content=system_prompt))
     # Append the conversation and return
     messages.extend(conversation)
@@ -67,6 +67,8 @@ def make_orchestrator():
         assert "message" in request, "Request must have message from the user"
         
         required_agent = request["agent_type"]
+        ai_response = ""
+        content = "" # Response to API call
         user_id = str(request["user_id"])
         chat_id = str(request["chat_id"])
         message = request["message"]
@@ -81,26 +83,30 @@ def make_orchestrator():
             messages.append(HumanMessage(content=message))
             # Invoke the LLM
             response = resume_qna.invoke({"messages": messages})
-            response = response["messages"][0].model_dump()["output"]
-            print(response)
+            response = response["messages"][0].model_dump()
+            #print(response)
             
             if "question" not in response:
                 # generate resume here
-                content = "RESUME GENERATED SUCCESSFULLY"
-                print("RESUME GENERATED")
-                pass
-            else: content = response["question"]
+                content = str(response)
+                content = "Here's your generated document: http://127.0.0.1:8000/files/1.pdf"
+                ai_response = ""
+                print("********************************** RESUME GENERATED ************************************")
+                # Call Resume Generating Function Here.
+            else: 
+                content = response["question"]
+                ai_response = response["question"]
         else:
             raise ValueError(f"Unkown agent_type: {required_agent}")
         
         # Update the naive store
-        messages.append(AIMessage(content=content))
+        messages.append(AIMessage(content=ai_response))
         naive_store[user_id][chat_id]["messages"] = messages
         naive_store[user_id][chat_id]["last_accessed"] = datetime.utcnow()
         
-        print(naive_store)
+        #print(naive_store)
         
-        return response
+        return ai_response, content
     
     return choose_agent
     

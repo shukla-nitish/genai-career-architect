@@ -77,6 +77,9 @@ def embed_text(text):
     )
     return response.embeddings[0].values
 
+FILES_DIR = "files"
+os.makedirs(FILES_DIR, exist_ok=True)
+
 # Build Agents and Chains
 from agents.agents import jd_summary_agent, thinking_agent
 jd_agent = jd_summary_agent()
@@ -91,6 +94,7 @@ print("Built Orchestrator")
 # Import all routes
 from routes.jd_parser import jd_router
 from routes.chats import chat_router
+from routes.files import files_router
 
 """
 # QDRANT TEST, DO NOT USE
@@ -122,6 +126,7 @@ app = FastAPI(title="AI Career Architect API")
 # Register routes
 app.include_router(jd_router)
 app.include_router(chat_router)
+app.include_router(files_router)
 
 # --- API Endpoints ---
 

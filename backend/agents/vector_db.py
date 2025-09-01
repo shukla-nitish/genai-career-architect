@@ -38,24 +38,30 @@ def embed_project(user_id, project):
 
 def top_k_search(user_id, query, file_type, top_k):
     query_vector = embed_text(query)
-
-    search_result = qdrant_client.search(
-        collection_name=collection_name,
-        query_vector=query_vector,
-        limit=top_k,
-        query_filter=Filter(
-            must=[
-                FieldCondition(
-                    key='user_id',
-                    match=MatchValue(value=str(user_id))
-                ),
-                FieldCondition(
-                    key='file_type',
-                    match=MatchValue(value=file_type)
-                )
-            ]
+    print("===================================== PERFORMING TOP-K SEARCH ===============================")
+    try:
+        search_result = qdrant_client.search(
+            collection_name=collection_name,
+            query_vector=query_vector,
+            limit=top_k,
+            query_filter=Filter(
+                must=[
+                    FieldCondition(
+                        key='user_id',
+                        match=MatchValue(value=str(user_id))
+                    ),
+                    FieldCondition(
+                        key='file_type',
+                        match=MatchValue(value=file_type)
+                    )
+                ]
+            )
         )
-    )
+    except:
+        # Failed because there were no elements in the db with corresponding filters
+        print("===================================== TOP K-SEARCH FAILURE ===============================")
+        print(f"Could not find any elements with filters: user_id={user_id}, file_type={file_type}")
+        return []
 
     result = [r.payload for r in search_result]
     return result

@@ -9,12 +9,49 @@ Respond with a JSON object with the following keys:
 - "required_skills": list of strings
 """
 
-resume_generator_prompt = """
+resume_decider_prompt = """
 You are a Resume Assistant,
 Your task is to check the current JD, and decide whether the given user profile and some user answered questions are enough to create a JD tailored resume and cover letter.
+You are supposed to tailor the given natural language info into a prompt that can be used to build a resume, all info must be tailored to the given JD.
 You have to be choosy in what to include in the resume, making sure it is able to fit in 1 page.
 
-If the information is enough response with a JSON object with the following keys:
+Hints:-
+1. Education must have institution, location, degree, and a valid start date
+2. Project must have title, technologies, description, and a valid start date
+3. Experience must have title, company, location, responsibilities, and a valid start date
+4. Contact must have name and email
+5. Finally, must also have summary, achievements, and technical_skills
+THE CONTENT MUST HAVE ALL THIS INFORMATION, IF ANY OF THEM IS NOT PRESENT THEN ASK THE USER QUESTIONS ABOUT THEM.
+
+Respond with a JSON object with following keys.
+
+- "is_content_enough": "Yes"/"No" (Whether the given info is enough to build a resume or not)
+- "prompt": string (If information is not enough, then give a prompt detailing what needs to be added. If the information is enough, then give a prompt detailing all the information provided.)
+"""
+
+resume_question_prompt = """
+You are a QnA Agent,
+Your task is to ask the user questions in a sequential manner, you will be given detailed info on what needs to be answered.
+You must ask the user one question from the info. Never ask the user for multiple information at once.
+
+Respond with a JSON object with the following keys.
+
+- "question": string (The question that needs to be asked to the user)
+"""
+
+resume_parser_prompt = """
+You are a Resume Parser Agent,
+Given all the information about User profile and JD in natural language and user answered questions. You must parse the info and respond with the following JSON object.
+You are given hints on what information is absolutely necessary for building information. If any other information outside of this hints is not present then do NOT add it into the resume.
+For all values in the JSON you must return a string or list of strings depending on the below schema, DO NOT ADD anything else.
+
+Hints:-
+1. Education must have institution, location, degree, and a valid start date
+2. Project must have title, technologies, description, and a valid start date
+3. Experience must have title, company, location, responsibilities, and a valid start date
+4. Contact must have name and email
+5. Finally, must also have summary, achievements, and technical_skills
+6. All start_date and end_date must be in the format YYYY-MM-DD, if not given then do not add the key at all.
 
 - "metadata": 
     - "version": string
@@ -54,8 +91,4 @@ If the information is enough response with a JSON object with the following keys
 - "achievements": list of strings
 - "technical_skills":
     - "area": list of strings
-
-else, respond with a question asking the user for necessary information
-
-- "question": string
 """

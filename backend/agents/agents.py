@@ -1,4 +1,6 @@
 import os
+import re
+import json
 from typing import List, Optional, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
@@ -7,7 +9,9 @@ from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import ToolNode
 from agents.tools import profile_tools
 
-from agents.response_schemas import JDParserOut, ResumeAgentSchema
+from agents.response_schemas import JDParserOut, QuestionRequired, ResumeQnA
+from schemas.schemas import ResumeSchema
+from agents.prompts import resume_question_prompt, resume_parser_prompt
 
 # --- Agent State ---
 # This is the "memory" of our agent. It holds the conversation history and user ID.
@@ -34,17 +38,55 @@ def jd_summary_agent():
     
     return agent
 
+def response_parser(response, class_def):
+    #print(response)
+    response = re.search(r"(\{.*\}|\[.*\])", response, re.DOTALL) # Find the first {...} or [...]
+    response = response.group(1)
+    #print(response)
+    response = json.loads(response)
+    response = class_def.model_validate(response)
+    return response
+
 def resume_generator_agent():
-    # Basic agent that responds with specified schema
-    structured_llm = llm.with_structured_output(ResumeAgentSchema)
-    
     def call_model(state: BasicState):
         messages = state["messages"]
-        response = structured_llm.invoke(messages)
+        #print(messages)
+        response = llm.invoke(messages).content
+        #print(response)
+        response = response_parser(response, QuestionRequired)
         return {"messages": [response]}
+    
+    def ask_question(state: BasicState):
+        print("===================== ASKING QUESTION ===========================")
+        message = state["messages"][0].model_dump()["prompt"]
+        prompt = resume_question_prompt + "\n\n" + message
+        response = llm.invoke(prompt).content
+        response = response_parser(response, ResumeQnA)
+        #print(response)
+        return {"messages": [response]}
+    
+    def make_resume(state: BasicState):
+        print("===================== MAKING RESUME =============================")
+        message = state["messages"][0].model_dump()["prompt"]
+        prompt = resume_parser_prompt + "\n\n" + message
+        response = llm.invoke(prompt).content
+        response = response_parser(response, ResumeSchema)
+        #print(response)
+        return {"messages": [response]}
+    
+    def question_or_not(state: BasicState):
+        message = state["messages"][0].model_dump()["is_content_enough"].lower()
+        if message == "yes": return "make_resume"
+        return "ask_question"
     
     workflow = StateGraph(BasicState)
     workflow.add_node("call_model", call_model)
+    workflow.add_node("make_resume", make_resume)
+    workflow.add_node("ask_question", ask_question)
+    
+    workflow.add_conditional_edges("call_model", question_or_not, {"make_resume": "make_resume", "ask_question": "ask_question"})
+    workflow.add_edge("make_resume", END)
+    workflow.add_edge("ask_question", END)
 
     workflow.set_entry_point("call_model")
     
