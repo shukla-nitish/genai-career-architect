@@ -21,7 +21,7 @@ from qdrant_client.http import models
 from google import genai
 from google.genai import types
 
-#--- User & Security Functions ---
+#--- User & Security Functions --
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
 
@@ -76,6 +76,7 @@ def embed_text(text):
         config=types.EmbedContentConfig(output_dimensionality=EMBEDDING_DIM)
     )
     return response.embeddings[0].values
+
 
 FILES_DIR = "files"
 os.makedirs(FILES_DIR, exist_ok=True)

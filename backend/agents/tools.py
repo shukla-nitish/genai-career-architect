@@ -2,7 +2,7 @@ from langchain_core.tools import tool
 from bson import ObjectId
 from database import profile_collection
 from schemas.schemas import EducationItem, ExperienceItem, ProjectItem
-
+from langchain.tools.tavily_search import TavilySearchResults
 from agents.vector_db import embed_project, embed_work_experience
 
 # Note: We are creating a separate tool for each section of the resume.
@@ -48,5 +48,12 @@ def add_project(user_id: str, project: ProjectItem) -> str:
     embed_project(user_id, project.model_dump())
     return f"Successfully added new project: {project.title}."
 
+# Initialize the Tavily web search tool
+web_search_tool = TavilySearchResults(
+    max_results=5,
+    description="A search engine for finding up-to-date information, including interview questions and code examples."
+)
+
+
 # Combine all tools into a list for the agent
-profile_tools = [add_work_experience, add_education, add_project]
+profile_tools = [add_work_experience, add_education, add_project, web_search_tool]

@@ -7,12 +7,17 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import ToolNode
-from agents.tools import profile_tools
+from agents.tools import profile_tools,web_search_tool
 
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.output_parsers import JsonOutputParser
 from agents.response_schemas import JDParserOut, QuestionRequired, ResumeQnA
 from schemas.schemas import ResumeSchema
-from agents.prompts import resume_question_prompt, resume_parser_prompt
+from agents.prompts import resume_question_prompt, resume_parser_prompt,jd_sys_prompt,qna_ivprompt
+from agents.vector_db import vector_store_manager
 
+# --- Creating an instance of JSON Output Parser ---
+json_parser = JsonOutputParser()    
 # --- Agent State ---
 # This is the "memory" of our agent. It holds the conversation history and user ID.
 
@@ -205,4 +210,109 @@ def thinking_agent():
     # Compile the final graph.
     app = workflow.compile()
     print("✅ LangGraph agent compiled successfully.")
+    return app
+
+
+
+# ...existing code...
+
+def interview_qna_agent():
+    """
+    Returns the compiled interview Q&A workflow agent.
+    Usage: agent = interview_qna_agent(); agent.invoke({...})
+    """
+    # --- PROMPT & CHAIN SETUP ---
+    jd_analyzer_prompt = ChatPromptTemplate.from_messages([
+        ("system", jd_sys_prompt),
+        ("human", "Here is the Job Description:\n\n{job_description}")
+    ])
+    jd_analyzer_chain = jd_analyzer_prompt | llm | json_parser
+
+    qna_generator_prompt = ChatPromptTemplate.from_template(qna_ivprompt)
+    qna_generator_chain = qna_generator_prompt | llm | json_parser
+
+    # --- STATE ---
+    class InterviewGraphState(TypedDict):
+        job_description: str
+        extracted_topics: List[str]
+        final_topics: List[str]
+        vector_db_results: str
+        web_search_results: str
+        final_qna_script: dict
+
+    # --- NODES ---
+    def analyze_jd_node(state: InterviewGraphState):
+        print("\n--- 1. Analyzing Job Description ---")
+        jd = state["job_description"]
+        analysis_result = jd_analyzer_chain.invoke({"job_description": jd})
+        print(f"   > Extracted Topics: {analysis_result.get('topics', 'None found')}")
+        vector_store_manager.add_text(f"Job Description for reference:\n{jd}")
+        return {"extracted_topics": analysis_result.get("topics", [])}
+
+    def human_in_the_loop_node(state: InterviewGraphState):
+        print("\n--- 2. Human in the Loop ---")
+        extracted_topics = state["extracted_topics"]
+        print("   > Current topics are:", extracted_topics)
+        user_input = input("   > Add more topics (comma-separated) or press Enter to continue: ")
+        user_topics = [topic.strip() for topic in user_input.split(',') if topic.strip()]
+        final_topics = sorted(list(set(extracted_topics + user_topics)))
+        print(f"   > Final topics for search: {final_topics}")
+        return {"final_topics": final_topics}
+
+    def information_retrieval_node(state: InterviewGraphState):
+        print("\n--- 3. Retrieving Information ---")
+        topics_query = ", ".join(state["final_topics"])
+        print("   > Searching Vector DB (Memory)...")
+        db_results = vector_store_manager.retrieve(f"Interview questions and answers about {topics_query}")
+        db_results_str = "\n".join([doc.page_content for doc in db_results])
+        print("   > Searching the Web (Tavily)...")
+        web_results = web_search_tool.invoke({"query": f"latest interview questions and code examples for {topics_query} in 2025"})
+        return {"vector_db_results": db_results_str, "web_search_results": web_results}
+
+    def generate_qna_script_node(state: InterviewGraphState):
+        print("\n--- 4. Generating Final Q&A Script ---")
+        generation_input = {
+            "job_description": state["job_description"],
+            "topics": state["final_topics"],
+            "vector_db_results": state["vector_db_results"],
+            "web_search_results": state["web_search_results"],
+            "n": 5,
+        }
+        try:
+            qna_script = qna_generator_chain.invoke(generation_input)
+            return {"final_qna_script": qna_script}
+        except Exception as e:
+            print(f"--- Error generating Q&A script: {e} ---")
+            try:
+                raw_output = qna_generator_chain.invoke(generation_input, {"return_exceptions": True})
+                print(f"--- Raw output before JSON parsing: {raw_output} ---")
+            except Exception as inner_e:
+                print(f"--- Could not retrieve raw output: {inner_e} ---")
+            raise e
+
+    def store_qna_in_db_node(state: InterviewGraphState):
+        print("\n--- 5. Storing New Q&A in Memory (Qdrant Cloud) ---")
+        qna_script = state["final_qna_script"]
+        qna_text = ""
+        for difficulty, qna_list in qna_script.items():
+            for qna in qna_list:
+                qna_text += f"Difficulty: {difficulty}\nQuestion: {qna['question']}\nAnswer: {qna['answer']}\n\n"
+        if qna_text:
+            vector_store_manager.add_text(qna_text)
+        return {}
+
+    # --- GRAPH ---
+    workflow = StateGraph(InterviewGraphState)
+    workflow.add_node("analyze_jd", analyze_jd_node)
+    workflow.add_node("human_in_loop", human_in_the_loop_node)
+    workflow.add_node("retrieve_info", information_retrieval_node)
+    workflow.add_node("generate_qna", generate_qna_script_node)
+    workflow.add_node("store_qna_in_db", store_qna_in_db_node)
+    workflow.set_entry_point("analyze_jd")
+    workflow.add_edge("analyze_jd", "human_in_loop")
+    workflow.add_edge("human_in_loop", "retrieve_info")
+    workflow.add_edge("retrieve_info", "generate_qna")
+    workflow.add_edge("generate_qna", "store_qna_in_db")
+    workflow.add_edge("store_qna_in_db", END)
+    app = workflow.compile()
     return app
