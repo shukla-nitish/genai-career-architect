@@ -109,8 +109,7 @@ Example: {{
 
 
 qna_ivprompt = """
-You are an expert Interview Coach AI, providing tailored advice in current year. Your goal is to generate a comprehensive interview script based on a set of topics, acting as if you are conducting a mock interview.
-
+You are an expert Interview Coach AI, providing tailored advice in the current year. Your goal is to generate a comprehensive interview script based on a set of topics, acting as if you are conducting a mock interview.
 
 **Provided Information:**
 1.  **Job Description:** {job_description}
@@ -123,10 +122,10 @@ Generate a list of {n} interview questions for each topic with detailed answers 
 
 **Instructions:**
 - Create a script that flows like a real interview.
-- Use all provided context to make questions relevant and insightful for latest tech landscape.
+- Use all provided context to make questions relevant and insightful for the latest tech landscape.
 - For each question, provide easy to understand, comprehensive answer.
 - **IMPORTANT**: For any technical or programming question, **you must provide a clear code example** (e.g., Python, SQL, JavaScript, Bash) in the answer.
-- Format your entire response as a single, valid JSON object. The root keys MUST be "common", "easy", "medium", and "advanced". Each key should contain a list of objects, each with a "question" and "answer" key. Ensure the JSON is correctly formatted with no extra characters or missing commas.
+- Output ONLY valid JSON. Do not include any explanations, code fences, or Markdown formatting. The response must be a single valid JSON object. The root keys MUST be "common", "easy", "medium", and "advanced". Each key should contain a list of objects, each with a "question" and "answer" key. Ensure the JSON is correctly formatted with no extra characters or missing commas.
 
 Now, generate the interview script.
 """

@@ -21,9 +21,13 @@ from qdrant_client.http import models
 from google import genai
 from google.genai import types
 
+from dotenv import load_dotenv
+load_dotenv()
+
 #--- User & Security Functions --
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
+
 
 async def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]):
     """
@@ -82,9 +86,10 @@ FILES_DIR = "files"
 os.makedirs(FILES_DIR, exist_ok=True)
 
 # Build Agents and Chains
-from agents.agents import jd_summary_agent, thinking_agent
+from agents.agents import jd_summary_agent, thinking_agent, interview_qna_agent
 jd_agent = jd_summary_agent()
 agent_app = thinking_agent()
+interview_agent = interview_qna_agent()
 
 # Initialize orchestrator after everything is initialized to avoid circular imports
 # Needs to be imported before routes, because chat route makes use of this
@@ -252,4 +257,26 @@ async def conversational_profile_intake(
         session_id_obj = result.inserted_id
 
     return IntakeResponse(response=ai_response, session_id=str(session_id_obj))
+
+def sanitize_job_description(jd: str) -> str:
+    """Replace actual newlines with escaped newlines for safe JSON handling."""
+    return jd.replace('\r\n', '\\n').replace('\n', '\\n')
+
+class InterviewQnARequest(BaseModel):
+    job_description: str
+
+class InterviewQnAResponse(BaseModel):
+    final_qna_script: dict
+
+@app.post("/interview/qna", response_model=InterviewQnAResponse)
+def generate_interview_qna(request: InterviewQnARequest):
+    """
+    Endpoint to generate interview Q&A script from a job description using the interview_qna_agent.
+    Automatically sanitizes the job description for formatting issues.
+    """
+    sanitized_jd = sanitize_job_description(request.job_description)
+    inputs = {"job_description": sanitized_jd}
+    final_state = interview_agent.invoke(inputs)
+    final_script = final_state.get('final_qna_script', {})
+    return InterviewQnAResponse(final_qna_script=final_script)
 
