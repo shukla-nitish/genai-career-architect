@@ -1,20 +1,24 @@
 import os
 import re
 import json
-from typing import List, Optional, TypedDict
-
-from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from typing import TypedDict, List, Optional, Dict, Any
+from typing_extensions import Annotated
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage, HumanMessage
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, StateGraph
+from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 from agents.tools import profile_tools,web_search_tool
-
+from agents.profile_tools import propose_profile_changes, commit_profile_changes
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import JsonOutputParser
 from agents.response_schemas import JDParserOut, QuestionRequired, ResumeQnA
 from schemas.schemas import ResumeSchema
-from agents.prompts import resume_question_prompt, resume_parser_prompt,jd_sys_prompt,qna_ivprompt
+from agents.prompts import resume_question_prompt, resume_parser_prompt,jd_sys_prompt,qna_ivprompt, information_extraction_prompt, INTENT_PROMPT, general_query_prompt
 from agents.vector_db import vector_store_manager
+
 
 # --- Creating an instance of JSON Output Parser ---
 json_parser = JsonOutputParser()    
@@ -316,3 +320,140 @@ def interview_qna_agent():
     workflow.add_edge("store_qna_in_db", END)
     app = workflow.compile()
     return app
+
+
+# ====================================================Profile Update Agent====================================================
+
+class ProfileAgentState(TypedDict, total=False):
+    messages: Annotated[List[BaseMessage], add_messages]
+    user_id: str
+    primary_intent: Optional[str]
+
+
+# --- LLM Initialization ---
+profile_llm = ChatOpenAI(
+    model="openai/gpt-4o-mini", # Or any other model you prefer from OpenRouter openai/gpt-4o-mini google/gemini-flash-1.5-8b
+    openai_api_key=os.getenv("OPENAI_API_KEY"),
+    openai_api_base="https://openrouter.ai/api/v1",
+    temperature=0,
+)
+
+# ---- Intent classifier ---
+def classify_intent(state: AgentState) -> AgentState:
+    msg_list = [{"role": m.type, "content": m.content} for m in state["messages"]
+    ]
+    prompt = INTENT_PROMPT.replace("msg", json.dumps(msg_list, ensure_ascii=False, indent=2))
+    analysis = profile_llm.invoke([HumanMessage(content=prompt)])
+    try:
+        json_str = analysis.content.strip().strip('```').strip()
+        if json_str.startswith('json'):
+            json_str = json_str[4:].strip()
+        data = json.loads(json_str)
+    except Exception as e:
+        print(f"Failed to parse intent JSON: {e}. Using default.")
+        data = {"primary_intent": "GENERAL_QUERY"}
+
+    intent = data.get("primary_intent", "GENERAL_QUERY")
+    return {"primary_intent": intent}
+
+
+# ---- Dispatcher ----
+def agent_router(state: AgentState):
+    intent = state.get("primary_intent")
+    if intent == "PROFILE_UPDATE":
+        return Command(goto="handle_profile_update")
+    if intent == "GENERAL_QUERY":
+        return Command(goto="handle_general_query")
+    return Command(goto = END)
+
+# ---- Nodes ----
+def handle_profile_update(state: AgentState) -> AgentState:
+    """
+    Multi-entity update pipeline with HITL:
+      a) Extract changes from last user message into ChangeSpec list.
+      b) Validate completeness for adds; if missing and no placeholders opt-in, interrupt with questions.
+      c) If placeholders requested, fill with 'MISSING:<field>'.
+      d) Build plan via propose_profile_changes and present a human-readable preview.
+      e) On approve, commit via commit_profile_changes and summarize diffs.
+
+    Examples:
+    - "Add new project and update BSc CGPA" in one prompt is parsed into two ChangeSpec items.
+    - Story-style narration spanning school → college → internships → skills → achievements → contact info creates multiple adds/updates.
+    - Updating experience responsibilities: use append to add bullets; use set to replace; period edits go under patch.set.period.
+    """
+    msg_list = [{"role": m.type, "content": m.content} for m in state["messages"]
+    ]
+    
+    # Extract structured changes
+    try:
+        prompt = information_extraction_prompt.strip().replace("{text}", json.dumps(msg_list, ensure_ascii=False, indent=2))
+        llm_resp = profile_llm.invoke([HumanMessage(content= prompt)])
+        json_str = llm_resp.content.strip().strip('```').strip()
+        if json_str.lower().startswith('json'):
+            json_str = json_str[4:].strip()
+        extraction = json.loads(json_str)
+    except Exception as e:
+        print("Error while extracting structure changes: ", e)
+        extraction = {"changes": [], "use_placeholders": False}
+
+    changes = extraction.get("changes", [])
+    use_placeholders = True
+    
+    # If placeholders requested or user defers, fill missing with MISSING:<field>
+    if use_placeholders:
+        for ch in changes:
+            if ch.get("action") == "add":
+                missing = ch.get("missing") or []
+                if missing:
+                    ch.setdefault("patch", {}).setdefault("set", {})
+                    for field in missing:
+                        # Place in reasonable location
+                        if field.startswith("period."):
+                            ch["patch"]["set"].setdefault("period", {})
+                            sub = field.split(".", 1)[1]
+                            ch["patch"]["set"]["period"][sub] = f"{None}"
+                        else:
+                            ch["patch"]["set"][field] = f"MISSING:{field}"
+                    ch["missing"] = []
+
+    # 5) Build plan via propose_profile_changes
+    tool_res = propose_profile_changes.invoke({"user_id": state["user_id"], "changes": changes})
+    if not tool_res.get("ok"):
+        state["messages"].append(AIMessage(content=f"Could not prepare plan to update profile: {tool_res.get('error','unknown error')}"))
+        return state
+
+    plan = tool_res.get("plan", {})
+
+    result = commit_profile_changes.invoke({"user_id": state["user_id"], "plan": plan})
+    if result.get("ok"):
+        state["messages"].append(AIMessage(content=f"✅ Profile updated successfully with following changes:\n {json.dumps(result.get('details'), ensure_ascii=False, indent=2, default=str)}"))
+    else:
+        # If partial, surface summary
+        err = result.get("error", "Unknown error")
+        details = result.get("details")
+        if details:
+            state["messages"].append(AIMessage(content=f"⚠️ Some changes failed: {err}\nDetails: {json.dumps(details, indent=2, default = str)}"))
+        else:
+            state["messages"].append(AIMessage(content=f"❌ Failed to update: {err}"))
+    return state
+    
+def handle_general_query(state: AgentState) -> AgentState:
+    msg_list = [{"role": m.type, "content": m.content} for m in state["messages"]]
+    prompt = general_query_prompt.strip().format(text = json.dumps(msg_list, ensure_ascii=False, indent=2))
+    print("\n\nInside handle_general_query, prompt:\n", prompt)
+    llm_resp = profile_llm.invoke([HumanMessage(content= prompt)])
+    state["messages"].append(AIMessage(content= llm_resp.content))
+    return state
+
+def profile_agent():
+    graph = StateGraph(ProfileAgentState)
+    graph.add_node("classify_intent",classify_intent)
+    graph.add_node("router", agent_router)
+    graph.add_node("handle_profile_update", handle_profile_update)
+    graph.add_node("handle_general_query", handle_general_query)
+    # Flow
+    graph.set_entry_point("classify_intent")
+    graph.add_edge("classify_intent", "router")
+    graph.add_edge("handle_profile_update", END)
+    graph.add_edge("handle_general_query", END)
+    return graph.compile()

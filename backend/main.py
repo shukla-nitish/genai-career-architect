@@ -1,6 +1,6 @@
 import os
 from datetime import timedelta
-from typing import Annotated, Optional
+from typing import Annotated, Optional, List, Dict, Any
 
 #from agents.agents import app as agent_app # Import the compiled LangGraph app
 
@@ -52,8 +52,8 @@ async def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]):
 
 collection_name = "master_profile"
 qdrant_client = QdrantClient(
-    url="https://d6868f4a-47ac-468a-b306-677b8b64ee7f.europe-west3-0.gcp.cloud.qdrant.io:6333", 
-    api_key=os.getenv("QDRANT_API_KEY"),
+    url=os.getenv("QDRANT_CLOUD_URL_V2"), 
+    api_key=os.getenv("QDRANT_API_KEY_V2"),
 )
 if not qdrant_client.collection_exists(collection_name):
    qdrant_client.create_collection(
@@ -86,10 +86,11 @@ FILES_DIR = "files"
 os.makedirs(FILES_DIR, exist_ok=True)
 
 # Build Agents and Chains
-from agents.agents import jd_summary_agent, thinking_agent, interview_qna_agent
+from agents.agents import jd_summary_agent, thinking_agent, interview_qna_agent, profile_agent
 jd_agent = jd_summary_agent()
 agent_app = thinking_agent()
 interview_agent = interview_qna_agent()
+profile_agent = profile_agent()
 
 # Initialize orchestrator after everything is initialized to avoid circular imports
 # Needs to be imported before routes, because chat route makes use of this
@@ -190,8 +191,23 @@ async def read_users_me(current_user: Annotated[User, Depends(get_current_user)]
     """Fetches the profile of the currently logged-in user."""
     return User(**current_user.model_dump())
 
+# ---- Utility: Load profile ----
+def _load_profile(user_id: str) -> Optional[ProfileSchema]:
+    doc = profile_collection.find_one({"user_id": ObjectId(user_id)})
+    return ProfileSchema(**doc) if doc else None
 
-# --- Conversational Endpoint ---
+# ---- get_profile ----
+@app.get("/profile", response_model=ProfileSchema)
+async def get_profile(current_user: Annotated[User, Depends(get_current_user)]):
+    """Fetch the full master profile for a user."""
+    user_id = str(current_user.id)
+    profile = _load_profile(user_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found")
+    return profile
+
+
+# --- Conversational Profile Update Endpoint ---
 class IntakeRequest(BaseModel):
     text: str
     session_id: Optional[str] = None
@@ -199,6 +215,7 @@ class IntakeRequest(BaseModel):
 class IntakeResponse(BaseModel):
     response: str
     session_id: str
+
 
 @app.post("/profile/intake", response_model=IntakeResponse)
 async def conversational_profile_intake(
@@ -209,53 +226,63 @@ async def conversational_profile_intake(
     Handles the conversational interaction for profile management.
     """
     user_id = str(current_user.id)
-    new_chat = False
+
     # 1. Load or create the chat session
     if request.session_id and ObjectId.is_valid(request.session_id):
-        session_id_obj = str(request.session_id)
-        session_data = chat_collection.find_one({"_id": session_id_obj, "user_id": user_id})
+        session_id_obj = ObjectId(request.session_id)
+        session_data = chat_collection.find_one({"_id": session_id_obj, "user_id": ObjectId(user_id)})
         chat_session = ChatSession(**session_data) if session_data else None
+        print("\n\nLoaded existing chat session:\n", chat_session)
     else:
         chat_session = None
         new_chat = True
 
     if not chat_session:
-        # For a new session, we only need the user's first message.
-        # The agent itself will provide the initial greeting.
         chat_session = ChatSession(user_id=user_id, messages=[])
+        data = chat_session.model_dump(by_alias=True)
+        data["_id"] = ObjectId(data["_id"])
+        data["user_id"] = ObjectId(data["user_id"])
+        insert_res = chat_collection.insert_one(data)
+        session_id_obj = insert_res.inserted_id
 
     # 2. Add the new user message to the history
     chat_session.messages.append(ChatMessage(role="user", content=request.text))
+    chat_collection.update_one(
+        {"_id": session_id_obj},
+        {"$set": {"messages": [m.model_dump() for m in chat_session.messages]}}
+    )
+    # 3) Build graph input by directly injecting full prior history
+    history_as_dicts: List[Dict[str, Any]] = [
+        {"role": m.role, "content": m.content} for m in chat_session.messages
+    ]
+    graph_input = {"messages": history_as_dicts, "user_id": str(user_id)}
 
-    # 3. Run the LangGraph agent
-    # We need to convert our ChatMessage objects to LangChain's BaseMessage objects
-    langchain_messages = []
-    for msg in chat_session.messages:
-        if msg.role == "user":
-            langchain_messages.append(HumanMessage(content=msg.content))
-        else:
-            langchain_messages.append(AIMessage(content=msg.content))
 
-    graph_input = {
-        "messages": langchain_messages,
-        "user_id": str(user_id)
-    }
-    # The agent's state is not directly returned, so we don't need to worry about it here.
-    graph_output = agent_app.invoke(graph_input)
-    ai_response = graph_output["messages"][-1].content
+    try:
+        result = profile_agent.invoke(graph_input)
+    except Exception as e:
+        raise e
 
+    ai_response = None
+    msgs = result.get("messages")
+    if msgs:
+        for m in reversed(msgs):
+            if hasattr(m, "content"):
+                ai_response = m.content
+                break
+    if not ai_response:
+        ai_response = "I'm sorry, I couldn't process your request. Please try again later."
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to generate AI response"
+        )
     # 4. Save the AI's response and update the chat session in the DB
     chat_session.messages.append(ChatMessage(role="ai", content=ai_response))
+    chat_collection.update_one(
+        {"_id": session_id_obj},
+        {"$set": {"messages": [m.model_dump() for m in chat_session.messages]}}
+    )
     
-    if not new_chat:
-        chat_collection.update_one(
-            {"_id": session_id_obj},
-            {"$set": {"messages": [msg.model_dump() for msg in chat_session.messages]}}
-        )
-    else:
-        result = chat_collection.insert_one(chat_session.model_dump(by_alias=True))
-        session_id_obj = result.inserted_id
-
     return IntakeResponse(response=ai_response, session_id=str(session_id_obj))
 
 def sanitize_job_description(jd: str) -> str:

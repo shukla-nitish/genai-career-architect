@@ -1,12 +1,12 @@
-from datetime import date, datetime
+from datetime import datetime
 from typing import List, Optional, Dict, Any
-from pydantic import BaseModel, Field, EmailStr, HttpUrl, model_validator
+from pydantic import BaseModel, Field, EmailStr, HttpUrl, model_validator, field_validator
 from bson import ObjectId
 from pydantic_core import core_schema
 from pydantic import GetCoreSchemaHandler
 from pydantic_core.core_schema import CoreSchema
+from uuid import uuid4
 
-# --- Resume Schema ---
 class PyObjectId(ObjectId):
     """
     Custom Pydantic type for MongoDB's ObjectId.
@@ -32,21 +32,35 @@ class PyObjectId(ObjectId):
         return ObjectId(v)
 
 
+# --- Resume Schema ---
 class Period(BaseModel):
     """
     Represents a period of time with a start and an optional end date.
-    - Uses 'date' type for machine-readable and validatable dates.
-    - Ensures end_date is not before start_date.
+    Uses string types for dates to ensure API compatibility with models like Gemini.
     """
-    start_date: date = Field(..., description="The start date of the period.")
-    end_date: Optional[date] = Field(None, description="The end date of the period. Null if ongoing.")
+    start_date: str = Field(..., description="The start date of the period in 'YYYY-MM-DD' format.")
+    end_date: Optional[str] = Field(None, description="The end date of the period in 'YYYY-MM-DD' format. Null if ongoing.")
+
+    @field_validator('start_date', 'end_date')
+    @classmethod
+    def validate_date_format(cls, v):
+        if v is None:
+            return v
+        try:
+            datetime.strptime(v, '%Y-%m-%d')
+        except ValueError:
+            raise ValueError("Incorrect date format, should be YYYY-MM-DD")
+        return v
 
     @model_validator(mode="after")
-    def check_dates(cls, values):
-        start_date, end_date = values.start_date, values.end_date
-        if end_date and start_date and end_date < start_date:
-            raise ValueError("end_date cannot be before start_date")
-        return values
+    def check_dates(self):
+        if self.start_date and self.end_date:
+            start_date = datetime.strptime(self.start_date, '%Y-%m-%d').date()
+            end_date = datetime.strptime(self.end_date, '%Y-%m-%d').date()
+            if end_date < start_date:
+                raise ValueError("end_date cannot be before start_date")
+        return self
+    
 
 class Metadata(BaseModel):
     """Metadata about the resume document itself."""
@@ -66,25 +80,34 @@ class Achievements(BaseModel):
     items: List[str] = []
 '''
 
+def _uid() -> str:
+    return str(uuid4())
+
 class EducationItem(BaseModel):
+    uid: str = Field(default_factory=_uid, description="Stable identifier for targeted updates.")
     institution: str = Field(..., description="Name of the educational institution.")
     location: str = Field(..., description="Location of the institution.")
     degree: str = Field(..., description="The degree or program pursued.")
     details: Optional[str] = Field(None, description="Academic result (e.g., CGPA, percentage).")
     period: Period
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 class ExperienceItem(BaseModel):
+    uid: str = Field(default_factory=_uid, description="Stable identifier for targeted updates.")
     title: str = Field(..., description="The job title.")
     company: str = Field(..., description="The name of the company.")
     location: str = Field(..., description="The location of the company or work mode.")
     period: Period
     responsibilities: List[str] = Field(..., description="A list of key responsibilities and achievements.")
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 class ProjectItem(BaseModel):
+    uid: str = Field(default_factory=_uid, description="Stable identifier for targeted updates.")
     title: str = Field(..., description="The title of the project.")
     technologies: List[str]
     period: Period
     description: List[str] = Field(..., description="Bullet points describing the project.")
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
 
 class ContactInfo(BaseModel):
     name: str = Field(..., description="The full name of the individual.")
@@ -146,6 +169,9 @@ class User(UserBase):
         arbitrary_types_allowed = True
         json_encoders = {ObjectId: str}
 
+class UserOut(UserBase):
+    # expose id as string to clients
+    id: str = Field(serialization_alias="_id")
 
 # --- Chat Schema ---
 class ChatMessage(BaseModel):
@@ -165,5 +191,4 @@ class ChatSession(BaseModel):
         populate_by_name = True
         arbitrary_types_allowed = True
         json_encoders = {ObjectId: str}
-
 
