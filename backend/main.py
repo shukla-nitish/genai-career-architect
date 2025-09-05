@@ -1,19 +1,18 @@
 import os
 from datetime import timedelta
-from typing import Annotated, Optional, List, Dict, Any
+from typing import Annotated, Optional
 
 #from agents.agents import app as agent_app # Import the compiled LangGraph app
 
 from auth import (ACCESS_TOKEN_EXPIRE_MINUTES, create_access_token,
                   decode_access_token, get_password_hash, verify_password)
-from database import chat_collection, profile_collection, user_collection, jd_collection
+from database import profile_collection, user_collection
 from database import EMBEDDING_DIM
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from bson import ObjectId
-from schemas.schemas import ChatMessage, ChatSession, ContactInfo, ProfileSchema, UserBase, UserCreate, UserInDB, User
-from langchain_core.messages import HumanMessage, AIMessage
+from schemas.schemas import ContactInfo, ProfileSchema, UserCreate, UserInDB, User
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import VectorParams, Distance
@@ -91,7 +90,6 @@ jd_agent = jd_summary_agent()
 agent_app = thinking_agent()
 jd_analysis_app, qna_app = interview_qna_agent()
 
-profile_agent = agent_app  # Use the main agent for profile intake
 
 # Initialize orchestrator after everything is initialized to avoid circular imports
 # Needs to be imported before routes, because chat route makes use of this
@@ -103,6 +101,7 @@ print("Built Orchestrator")
 from routes.jd_parser import jd_router
 from routes.chats import chat_router
 from routes.files import files_router
+from routes.manage_profile import profile_router
 
 """
 # QDRANT TEST, DO NOT USE
@@ -135,6 +134,7 @@ app = FastAPI(title="AI Career Architect API")
 app.include_router(jd_router)
 app.include_router(chat_router)
 app.include_router(files_router)
+app.include_router(profile_router)
 
 # --- API Endpoints ---
 
@@ -208,83 +208,7 @@ async def get_profile(current_user: Annotated[User, Depends(get_current_user)]):
     return profile
 
 
-# --- Conversational Profile Update Endpoint ---
-class IntakeRequest(BaseModel):
-    text: str
-    session_id: Optional[str] = None
 
-class IntakeResponse(BaseModel):
-    response: str
-    session_id: str
-
-
-@app.post("/profile/intake", response_model=IntakeResponse)
-async def conversational_profile_intake(
-    request: IntakeRequest,
-    current_user: Annotated[User, Depends(get_current_user)]
-):
-    """
-    Handles the conversational interaction for profile management.
-    """
-    user_id = str(current_user.id)
-
-    # 1. Load or create the chat session
-    if request.session_id and ObjectId.is_valid(request.session_id):
-        session_id_obj = ObjectId(request.session_id)
-        session_data = chat_collection.find_one({"_id": session_id_obj, "user_id": ObjectId(user_id)})
-        chat_session = ChatSession(**session_data) if session_data else None
-        print("\n\nLoaded existing chat session:\n", chat_session)
-    else:
-        chat_session = None
-        new_chat = True
-
-    if not chat_session:
-        chat_session = ChatSession(user_id=user_id, messages=[])
-        data = chat_session.model_dump(by_alias=True)
-        data["_id"] = ObjectId(data["_id"])
-        data["user_id"] = ObjectId(data["user_id"])
-        insert_res = chat_collection.insert_one(data)
-        session_id_obj = insert_res.inserted_id
-
-    # 2. Add the new user message to the history
-    chat_session.messages.append(ChatMessage(role="user", content=request.text))
-    chat_collection.update_one(
-        {"_id": session_id_obj},
-        {"$set": {"messages": [m.model_dump() for m in chat_session.messages]}}
-    )
-    # 3) Build graph input by directly injecting full prior history
-    history_as_dicts: List[Dict[str, Any]] = [
-        {"role": m.role, "content": m.content} for m in chat_session.messages
-    ]
-    graph_input = {"messages": history_as_dicts, "user_id": str(user_id)}
-
-
-    try:
-        result = profile_agent.invoke(graph_input)
-    except Exception as e:
-        raise e
-
-    ai_response = None
-    msgs = result.get("messages")
-    if msgs:
-        for m in reversed(msgs):
-            if hasattr(m, "content"):
-                ai_response = m.content
-                break
-    if not ai_response:
-        ai_response = "I'm sorry, I couldn't process your request. Please try again later."
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to generate AI response"
-        )
-    # 4. Save the AI's response and update the chat session in the DB
-    chat_session.messages.append(ChatMessage(role="ai", content=ai_response))
-    chat_collection.update_one(
-        {"_id": session_id_obj},
-        {"$set": {"messages": [m.model_dump() for m in chat_session.messages]}}
-    )
-    
-    return IntakeResponse(response=ai_response, session_id=str(session_id_obj))
 
 def sanitize_job_description(jd: str) -> str:
     """Replace actual newlines with escaped newlines for safe JSON handling."""

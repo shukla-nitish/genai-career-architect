@@ -345,7 +345,7 @@ profile_llm = ChatOpenAI(
 )
 
 # ---- Intent classifier ---
-def classify_intent(state: AgentState) -> AgentState:
+def classify_intent(state: ProfileAgentState) -> ProfileAgentState:
     msg_list = [{"role": m.type, "content": m.content} for m in state["messages"]
     ]
     prompt = INTENT_PROMPT.replace("msg", json.dumps(msg_list, ensure_ascii=False, indent=2))
@@ -360,11 +360,12 @@ def classify_intent(state: AgentState) -> AgentState:
         data = {"primary_intent": "GENERAL_QUERY"}
 
     intent = data.get("primary_intent", "GENERAL_QUERY")
-    return {"primary_intent": intent}
+    state["primary_intent"] = intent
+    return state
 
 
 # ---- Dispatcher ----
-def agent_router(state: AgentState):
+def agent_router(state: ProfileAgentState):
     intent = state.get("primary_intent")
     if intent == "PROFILE_UPDATE":
         return Command(goto="handle_profile_update")
@@ -373,7 +374,7 @@ def agent_router(state: AgentState):
     return Command(goto = END)
 
 # ---- Nodes ----
-def handle_profile_update(state: AgentState) -> AgentState:
+def handle_profile_update(state: ProfileAgentState) -> ProfileAgentState:
     """
     Multi-entity update pipeline with HITL:
       a) Extract changes from last user message into ChangeSpec list.
@@ -443,10 +444,9 @@ def handle_profile_update(state: AgentState) -> AgentState:
             state["messages"].append(AIMessage(content=f"❌ Failed to update: {err}"))
     return state
     
-def handle_general_query(state: AgentState) -> AgentState:
+def handle_general_query(state: ProfileAgentState) -> ProfileAgentState:
     msg_list = [{"role": m.type, "content": m.content} for m in state["messages"]]
     prompt = general_query_prompt.strip().format(text = json.dumps(msg_list, ensure_ascii=False, indent=2))
-    print("\n\nInside handle_general_query, prompt:\n", prompt)
     llm_resp = profile_llm.invoke([HumanMessage(content= prompt)])
     state["messages"].append(AIMessage(content= llm_resp.content))
     return state
