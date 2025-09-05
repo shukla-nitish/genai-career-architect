@@ -254,11 +254,10 @@ def interview_qna_agent():
         return {"extracted_topics": analysis_result.get("topics", [])}
 
     def human_in_the_loop_node(state: InterviewGraphState):
-        print("\n--- 2. Human in the Loop ---")
+        print("\n--- 2. Human in the Loop (Web) ---")
         extracted_topics = state["extracted_topics"]
-        print("   > Current topics are:", extracted_topics)
-        user_input = input("   > Add more topics (comma-separated) or press Enter to continue: ")
-        user_topics = [topic.strip() for topic in user_input.split(',') if topic.strip()]
+        # Accept additional topics from state (web payload)
+        user_topics = state.get("additional_topics", [])
         final_topics = sorted(list(set(extracted_topics + user_topics)))
         print(f"   > Final topics for search: {final_topics}")
         return {"final_topics": final_topics}
@@ -312,14 +311,21 @@ def interview_qna_agent():
     workflow.add_node("retrieve_info", information_retrieval_node)
     workflow.add_node("generate_qna", generate_qna_script_node)
     workflow.add_node("store_qna_in_db", store_qna_in_db_node)
+
+    # Entry point for JD analysis only (step 1)
     workflow.set_entry_point("analyze_jd")
-    workflow.add_edge("analyze_jd", "human_in_loop")
+    workflow.add_edge("analyze_jd", END)
+    jd_analysis_app = workflow.compile()
+
+    # Entry point for full QnA (steps 2+)
+    workflow.set_entry_point("human_in_loop")
     workflow.add_edge("human_in_loop", "retrieve_info")
     workflow.add_edge("retrieve_info", "generate_qna")
     workflow.add_edge("generate_qna", "store_qna_in_db")
     workflow.add_edge("store_qna_in_db", END)
-    app = workflow.compile()
-    return app
+    qna_app = workflow.compile()
+
+    return jd_analysis_app, qna_app
 
 
 # ====================================================Profile Update Agent====================================================
